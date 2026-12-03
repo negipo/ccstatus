@@ -23,7 +23,7 @@ The remaining time until reset is only displayed when usage exceeds 50%, shown i
 
 Claude Code does not pass the model-scoped weekly limit (e.g. Fable) to the status line input, so ccstatus reads it from the usage snapshot that Claude Code keeps in `~/.claude.json` (directly under `CLAUDE_CONFIG_DIR` when it is set).
 
-When the snapshot is older than 10 minutes (30 minutes while usage is 50% or below), ccstatus starts `claude -p /usage --safe-mode --no-session-persistence --model haiku` in the background to refresh it. `/usage` is handled as a command, so normally no model is called and no usage quota is consumed. `--model haiku` is a safeguard for the case where it is not. The refresh is started at most once every 5 minutes, tracked by `~/.cache/ccstatus/usage-refresh.stamp`.
+When the snapshot is older than 2 minutes while usage is above 75%, 5 minutes while it is above 50%, or 30 minutes otherwise, ccstatus starts `claude -p /usage --safe-mode --no-session-persistence --model haiku` in the background to refresh it. `/usage` is handled as a command, so normally no model is called and no usage quota is consumed. `--model haiku` is a safeguard for the case where it is not. The refresh is started at most once every 2 minutes, tracked by `~/.cache/ccstatus/usage-refresh.stamp`.
 
 The refreshed value appears from the next render. A snapshot older than 1 hour is not displayed. Nothing is done when the stdin has no `rate_limits`.
 

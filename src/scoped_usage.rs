@@ -6,10 +6,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 pub const MAX_SNAPSHOT_AGE_MS: i64 = 3_600_000;
+const VERY_NEAR_LIMIT_PERCENT: f64 = 75.0;
+const VERY_NEAR_INTERVAL_MS: i64 = 120_000;
 const NEAR_LIMIT_PERCENT: f64 = 50.0;
-const NEAR_INTERVAL_MS: i64 = 600_000;
+const NEAR_INTERVAL_MS: i64 = 300_000;
 const FAR_INTERVAL_MS: i64 = 1_800_000;
-const RETRY_THROTTLE_MS: i64 = 300_000;
+const RETRY_THROTTLE_MS: i64 = 120_000;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScopedLimit {
@@ -135,7 +137,13 @@ pub fn needs_refresh(snapshot: Option<&Snapshot>, now_ms: i64) -> bool {
         return true;
     }
     let max_percent = snapshot.limits.iter().map(|l| l.percent).fold(0.0, f64::max);
-    let interval_ms = if max_percent > NEAR_LIMIT_PERCENT { NEAR_INTERVAL_MS } else { FAR_INTERVAL_MS };
+    let interval_ms = if max_percent > VERY_NEAR_LIMIT_PERCENT {
+        VERY_NEAR_INTERVAL_MS
+    } else if max_percent > NEAR_LIMIT_PERCENT {
+        NEAR_INTERVAL_MS
+    } else {
+        FAR_INTERVAL_MS
+    };
     age_ms > interval_ms
 }
 
@@ -337,10 +345,20 @@ mod tests {
     }
 
     #[test]
-    fn refresh_every_ten_minutes_above_fifty_percent() {
+    fn refresh_every_two_minutes_above_seventy_five_percent() {
+        let s = snapshot_with_percent(1_000_000, 76.0);
+        assert!(!needs_refresh(Some(&s), 1_000_000 + 120_000));
+        assert!(needs_refresh(Some(&s), 1_000_000 + 120_001));
+    }
+
+    #[test]
+    fn refresh_every_five_minutes_above_fifty_percent() {
+        let s = snapshot_with_percent(1_000_000, 75.0);
+        assert!(!needs_refresh(Some(&s), 1_000_000 + 300_000));
+        assert!(needs_refresh(Some(&s), 1_000_000 + 300_001));
         let s = snapshot_with_percent(1_000_000, 51.0);
-        assert!(!needs_refresh(Some(&s), 1_000_000 + 600_000));
-        assert!(needs_refresh(Some(&s), 1_000_000 + 600_001));
+        assert!(!needs_refresh(Some(&s), 1_000_000 + 300_000));
+        assert!(needs_refresh(Some(&s), 1_000_000 + 300_001));
     }
 
     #[test]
@@ -371,12 +389,12 @@ mod tests {
     }
 
     #[test]
-    fn claim_is_granted_once_per_five_minutes() {
+    fn claim_is_granted_once_per_two_minutes() {
         let stamp = temp_dir("claim_throttle").join("nested").join("usage-refresh.stamp");
         assert!(claim_refresh(&stamp, 1_000_000));
         assert!(!claim_refresh(&stamp, 1_000_000));
-        assert!(!claim_refresh(&stamp, 1_000_000 + 299_999));
-        assert!(claim_refresh(&stamp, 1_000_000 + 300_000));
+        assert!(!claim_refresh(&stamp, 1_000_000 + 119_999));
+        assert!(claim_refresh(&stamp, 1_000_000 + 120_000));
     }
 
     #[test]
