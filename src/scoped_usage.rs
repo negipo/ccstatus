@@ -49,7 +49,7 @@ struct Cached {
 
 #[derive(Deserialize)]
 struct Utilization {
-    limits: Option<Vec<RawLimit>>,
+    limits: Option<Vec<serde_json::Value>>,
 }
 
 #[derive(Deserialize)]
@@ -104,13 +104,14 @@ pub fn parse_snapshot(config_json: &str) -> Option<Snapshot> {
         .and_then(|u| u.limits)
         .unwrap_or_default()
         .into_iter()
+        .filter_map(|v| serde_json::from_value::<RawLimit>(v).ok())
         .filter_map(to_limit)
         .collect();
     Some(Snapshot { fetched_at_ms, limits })
 }
 
 pub fn trusted_limits(snapshot: &Snapshot, now_ms: i64) -> Vec<ScopedLimit> {
-    let age_ms = now_ms - snapshot.fetched_at_ms;
+    let age_ms = now_ms.saturating_sub(snapshot.fetched_at_ms);
     if !(0..=MAX_SNAPSHOT_AGE_MS).contains(&age_ms) {
         return Vec::new();
     }
@@ -126,7 +127,7 @@ pub fn needs_refresh(snapshot: Option<&Snapshot>, now_ms: i64) -> bool {
     let Some(snapshot) = snapshot else {
         return true;
     };
-    let age_ms = now_ms - snapshot.fetched_at_ms;
+    let age_ms = now_ms.saturating_sub(snapshot.fetched_at_ms);
     if !(0..=MAX_SNAPSHOT_AGE_MS).contains(&age_ms) {
         return true;
     }
@@ -153,7 +154,7 @@ fn try_claim(stamp_path: &Path, now_ms: i64) -> std::io::Result<bool> {
     let mut content = String::new();
     if file.read_to_string(&mut content).is_ok()
         && let Ok(previous) = content.trim().parse::<i64>()
-        && (0..RETRY_THROTTLE_MS).contains(&(now_ms - previous))
+        && (0..RETRY_THROTTLE_MS).contains(&now_ms.saturating_sub(previous))
     {
         return Ok(false);
     }
@@ -269,6 +270,21 @@ mod tests {
         assert!(parse_snapshot(&json).unwrap().limits.is_empty());
     }
 
+    #[test]
+    fn parse_skips_rows_it_cannot_read_and_keeps_the_rest() {
+        let json = r#"{"cachedUsageUtilization":{"fetchedAtMs":10,"utilization":{"limits":[
+            {"kind":"weekly_scoped","percent":"88","scope":{"model":{"display_name":"Broken"}}},
+            {"kind":"weekly_scoped","percent":12,"scope":{"model":"Fable"}},
+            {"kind":"weekly_scoped","percent":34,"resets_at":1796619599,"scope":{"model":{"display_name":"Odd"}}},
+            "not an object",
+            {"kind":"weekly_scoped","percent":88,"resets_at":null,"scope":{"model":{"display_name":"Fable"}}}
+        ]}}}"#;
+        assert_eq!(
+            parse_snapshot(json),
+            Some(Snapshot { fetched_at_ms: 10, limits: vec![ScopedLimit { label: "fable".into(), percent: 88.0, resets_at: None }] })
+        );
+    }
+
     fn snapshot(fetched_at_ms: i64, resets_at: Option<i64>) -> Snapshot {
         Snapshot { fetched_at_ms, limits: vec![ScopedLimit { label: "fable".into(), percent: 88.0, resets_at }] }
     }
@@ -369,6 +385,20 @@ mod tests {
         std::fs::write(&stamp, "garbage").unwrap();
         assert!(claim_refresh(&stamp, 1_000_000));
         std::fs::write(&stamp, "2000000").unwrap();
+        assert!(claim_refresh(&stamp, 1_000_000));
+    }
+
+    #[test]
+    fn extreme_fetch_time_is_untrusted_and_needs_refresh() {
+        let s = Snapshot { fetched_at_ms: i64::MIN, limits: vec![ScopedLimit { label: "fable".into(), percent: 88.0, resets_at: None }] };
+        assert!(trusted_limits(&s, 1_000_000).is_empty());
+        assert!(needs_refresh(Some(&s), 1_000_000));
+    }
+
+    #[test]
+    fn claim_is_granted_when_stamp_holds_an_extreme_value() {
+        let stamp = temp_dir("claim_extreme").join("usage-refresh.stamp");
+        std::fs::write(&stamp, i64::MIN.to_string()).unwrap();
         assert!(claim_refresh(&stamp, 1_000_000));
     }
 
