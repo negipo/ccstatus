@@ -127,19 +127,17 @@ fn format_remaining_time(epoch: f64) -> Option<String> {
     }
     let now = Local::now().timestamp();
     let diff = (epoch as i64).saturating_sub(now).max(0);
-    let days = diff / 86_400;
-    let hours = (diff % 86_400) / 3_600;
-    let minutes = (diff % 3_600) / 60;
+    Some(format_remaining_duration(diff))
+}
 
-    let mut s = String::new();
-    if days > 0 {
-        s.push_str(&format!("{}d", days));
+fn format_remaining_duration(secs: i64) -> String {
+    if secs >= 86_400 {
+        format!("{}d", secs / 86_400)
+    } else if secs >= 3_600 {
+        format!("{}h", secs / 3_600)
+    } else {
+        format!("{}m", secs / 60)
     }
-    if days > 0 || hours > 0 {
-        s.push_str(&format!("{}h", hours));
-    }
-    s.push_str(&format!("{}m", minutes));
-    Some(s)
 }
 
 fn format_rate_percentage(pct: f64, resets_at: Option<f64>) -> (String, String) {
@@ -458,6 +456,22 @@ mod tests {
 
     fn limit(percent: f64, resets_at: Option<i64>) -> ScopedLimit {
         ScopedLimit { label: "fable".into(), percent, resets_at }
+    }
+
+    #[test]
+    fn remaining_duration_shows_only_days_when_at_least_one_day() {
+        assert_eq!(format_remaining_duration(3 * 86_400 + 22 * 3_600 + 28 * 60), "3d");
+    }
+
+    #[test]
+    fn remaining_duration_shows_only_hours_when_under_one_day() {
+        assert_eq!(format_remaining_duration(22 * 3_600 + 28 * 60), "22h");
+    }
+
+    #[test]
+    fn remaining_duration_shows_minutes_when_under_one_hour() {
+        assert_eq!(format_remaining_duration(28 * 60 + 59), "28m");
+        assert_eq!(format_remaining_duration(0), "0m");
     }
 
     #[test]
