@@ -188,10 +188,11 @@ fn scoped_part(limit: &scoped_usage::ScopedLimit) -> String {
 fn context_percentage(data: &StatusJSON) -> Option<String> {
     let cw = data.context_window.as_ref()?;
 
-    if let Some(pct) = cw.used_percentage {
-        if pct.is_finite() && pct >= 0.0 {
-            return Some(format_context_percentage(pct.min(100.0)));
-        }
+    if let Some(pct) = cw.used_percentage
+        && pct.is_finite()
+        && pct >= 0.0
+    {
+        return Some(format_context_percentage(pct.min(100.0)));
     }
 
     let window_size = cw.context_window_size.filter(|v| v.is_finite() && *v > 0.0)?;
@@ -221,10 +222,10 @@ fn color(code: &str, text: &str) -> String {
 }
 
 fn tilde_path(path: &str) -> String {
-    if let Ok(home) = env::var("HOME") {
-        if path.starts_with(&home) {
-            return format!("~{}", &path[home.len()..]);
-        }
+    if let Ok(home) = env::var("HOME")
+        && path.starts_with(&home)
+    {
+        return format!("~{}", &path[home.len()..]);
     }
     path.to_string()
 }
