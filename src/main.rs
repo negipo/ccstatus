@@ -179,6 +179,14 @@ fn rate_limit_info(data: &StatusJSON) -> (Option<RateDisplay>, Option<RateDispla
     (five, seven)
 }
 
+fn scoped_part(limit: &scoped_usage::ScopedLimit) -> String {
+    let (pct, reset) = format_rate_percentage(
+        limit.percent.min(100.0),
+        limit.resets_at.map(|s| s as f64),
+    );
+    format!("{}{}:{}", limit.label, reset, pct)
+}
+
 fn context_percentage(data: &StatusJSON) -> Option<String> {
     let cw = data.context_window.as_ref()?;
 
@@ -362,6 +370,11 @@ fn main() {
 
     let ctx_pct = context_percentage(&data).unwrap_or_default();
     let (five_h, seven_d) = rate_limit_info(&data);
+    let scoped_limits = if data.rate_limits.is_some() {
+        scoped_usage::current(Local::now().timestamp_millis())
+    } else {
+        Vec::new()
+    };
     let in_git = is_inside_git_work_tree(cwd);
     let aws = aws_info();
 
@@ -398,6 +411,9 @@ fn main() {
         if let Some((pct, reset)) = seven_d.as_ref() {
             usage_parts.push(format!("7d{}:{}", reset, pct));
         }
+        for limit in &scoped_limits {
+            usage_parts.push(scoped_part(limit));
+        }
         if !usage_parts.is_empty() {
             line.push_str(&usage_parts.join(" "));
             line.push_str(" | ");
@@ -433,4 +449,36 @@ fn main() {
     }
     let output = format!("\x1b[0m{}", line.replace(' ', "\u{00A0}"));
     println!("{}", output);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scoped_usage::ScopedLimit;
+
+    fn limit(percent: f64, resets_at: Option<i64>) -> ScopedLimit {
+        ScopedLimit { label: "fable".into(), percent, resets_at }
+    }
+
+    #[test]
+    fn scoped_part_is_plain_at_or_below_fifty_percent() {
+        assert_eq!(scoped_part(&limit(50.0, Some(4_102_444_800))), "fable:50%");
+    }
+
+    #[test]
+    fn scoped_part_is_yellow_with_remaining_time_above_fifty_percent() {
+        let part = scoped_part(&limit(60.0, Some(4_102_444_800)));
+        assert!(part.starts_with("fable\x1b[90m(~"));
+        assert!(part.ends_with(":\x1b[33m60%\x1b[0m"));
+    }
+
+    #[test]
+    fn scoped_part_is_red_above_seventy_five_percent() {
+        assert_eq!(scoped_part(&limit(88.0, None)), "fable:\x1b[31m88%\x1b[0m");
+    }
+
+    #[test]
+    fn scoped_part_caps_percent_at_one_hundred() {
+        assert_eq!(scoped_part(&limit(130.0, None)), "fable:\x1b[31m100%\x1b[0m");
+    }
 }

@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use serde::Deserialize;
 use std::fs::OpenOptions;
 use std::io::{Read, Seek, Write};
