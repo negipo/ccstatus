@@ -1,8 +1,17 @@
 #![allow(dead_code)]
 
 use serde::Deserialize;
+use std::fs::OpenOptions;
+use std::io::{Read, Seek, Write};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 pub const MAX_SNAPSHOT_AGE_MS: i64 = 3_600_000;
+const NEAR_LIMIT_PERCENT: f64 = 50.0;
+const NEAR_INTERVAL_MS: i64 = 600_000;
+const FAR_INTERVAL_MS: i64 = 1_800_000;
+const RETRY_THROTTLE_MS: i64 = 300_000;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScopedLimit {
@@ -115,6 +124,84 @@ pub fn trusted_limits(snapshot: &Snapshot, now_ms: i64) -> Vec<ScopedLimit> {
         .collect()
 }
 
+pub fn needs_refresh(snapshot: Option<&Snapshot>, now_ms: i64) -> bool {
+    let Some(snapshot) = snapshot else {
+        return true;
+    };
+    let age_ms = now_ms - snapshot.fetched_at_ms;
+    if !(0..=MAX_SNAPSHOT_AGE_MS).contains(&age_ms) {
+        return true;
+    }
+    if snapshot.limits.iter().any(|l| l.resets_at.is_some_and(|r| r * 1000 <= now_ms)) {
+        return true;
+    }
+    let max_percent = snapshot.limits.iter().map(|l| l.percent).fold(0.0, f64::max);
+    let interval_ms = if max_percent > NEAR_LIMIT_PERCENT { NEAR_INTERVAL_MS } else { FAR_INTERVAL_MS };
+    age_ms > interval_ms
+}
+
+pub fn claim_refresh(stamp_path: &Path, now_ms: i64) -> bool {
+    try_claim(stamp_path, now_ms).unwrap_or(false)
+}
+
+fn try_claim(stamp_path: &Path, now_ms: i64) -> std::io::Result<bool> {
+    if let Some(parent) = stamp_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(stamp_path)?;
+    if file.try_lock().is_err() {
+        return Ok(false);
+    }
+    let mut content = String::new();
+    if file.read_to_string(&mut content).is_ok()
+        && let Ok(previous) = content.trim().parse::<i64>()
+        && (0..RETRY_THROTTLE_MS).contains(&(now_ms - previous))
+    {
+        return Ok(false);
+    }
+    file.set_len(0)?;
+    file.rewind()?;
+    file.write_all(now_ms.to_string().as_bytes())?;
+    Ok(true)
+}
+
+pub fn refresh_command(work_dir: &Path) -> Command {
+    let mut command = Command::new("claude");
+    command
+        .args(["-p", "/usage", "--safe-mode", "--no-session-persistence", "--model", "haiku"])
+        .current_dir(work_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0);
+    command
+}
+
+pub fn config_path(config_dir: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
+    let base = config_dir.filter(|d| !d.is_empty()).or(home.filter(|h| !h.is_empty()))?;
+    Some(Path::new(base).join(".claude.json"))
+}
+
+pub fn cache_dir(home: Option<&str>) -> Option<PathBuf> {
+    let home = home.filter(|h| !h.is_empty())?;
+    Some(Path::new(home).join(".cache").join("ccstatus"))
+}
+
+pub fn current(now_ms: i64) -> Vec<ScopedLimit> {
+    let config_dir = std::env::var("CLAUDE_CONFIG_DIR").ok();
+    let home = std::env::var("HOME").ok();
+    let snapshot = config_path(config_dir.as_deref(), home.as_deref())
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|json| parse_snapshot(&json));
+    if needs_refresh(snapshot.as_ref(), now_ms)
+        && let Some(dir) = cache_dir(home.as_deref())
+        && claim_refresh(&dir.join("usage-refresh.stamp"), now_ms)
+    {
+        let _ = refresh_command(&dir).spawn();
+    }
+    snapshot.map(|s| trusted_limits(&s, now_ms)).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,5 +304,108 @@ mod tests {
     fn row_without_reset_time_is_trusted() {
         let s = snapshot(1_000_000, None);
         assert_eq!(trusted_limits(&s, 1_000_500).len(), 1);
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ccstatus-{}-{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn snapshot_with_percent(fetched_at_ms: i64, percent: f64) -> Snapshot {
+        Snapshot { fetched_at_ms, limits: vec![ScopedLimit { label: "fable".into(), percent, resets_at: Some(9_000_000) }] }
+    }
+
+    #[test]
+    fn refresh_needed_without_snapshot() {
+        assert!(needs_refresh(None, 1_000_000));
+    }
+
+    #[test]
+    fn refresh_every_ten_minutes_above_fifty_percent() {
+        let s = snapshot_with_percent(1_000_000, 51.0);
+        assert!(!needs_refresh(Some(&s), 1_000_000 + 600_000));
+        assert!(needs_refresh(Some(&s), 1_000_000 + 600_001));
+    }
+
+    #[test]
+    fn refresh_every_thirty_minutes_at_or_below_fifty_percent() {
+        let s = snapshot_with_percent(1_000_000, 50.0);
+        assert!(!needs_refresh(Some(&s), 1_000_000 + 1_800_000));
+        assert!(needs_refresh(Some(&s), 1_000_000 + 1_800_001));
+    }
+
+    #[test]
+    fn refresh_every_thirty_minutes_without_scoped_rows() {
+        let s = Snapshot { fetched_at_ms: 1_000_000, limits: vec![] };
+        assert!(!needs_refresh(Some(&s), 1_000_000 + 1_800_000));
+        assert!(needs_refresh(Some(&s), 1_000_000 + 1_800_001));
+    }
+
+    #[test]
+    fn refresh_needed_when_fetched_in_the_future() {
+        let s = snapshot_with_percent(1_000_000, 10.0);
+        assert!(needs_refresh(Some(&s), 999_999));
+    }
+
+    #[test]
+    fn refresh_needed_once_reset_time_has_passed() {
+        let s = Snapshot { fetched_at_ms: 1_000_000, limits: vec![ScopedLimit { label: "fable".into(), percent: 10.0, resets_at: Some(1_001) }] };
+        assert!(!needs_refresh(Some(&s), 1_000_999));
+        assert!(needs_refresh(Some(&s), 1_001_000));
+    }
+
+    #[test]
+    fn claim_is_granted_once_per_five_minutes() {
+        let stamp = temp_dir("claim_throttle").join("nested").join("usage-refresh.stamp");
+        assert!(claim_refresh(&stamp, 1_000_000));
+        assert!(!claim_refresh(&stamp, 1_000_000));
+        assert!(!claim_refresh(&stamp, 1_000_000 + 299_999));
+        assert!(claim_refresh(&stamp, 1_000_000 + 300_000));
+    }
+
+    #[test]
+    fn claim_is_granted_when_stamp_is_unreadable_or_from_the_future() {
+        let stamp = temp_dir("claim_garbage").join("usage-refresh.stamp");
+        std::fs::write(&stamp, "garbage").unwrap();
+        assert!(claim_refresh(&stamp, 1_000_000));
+        std::fs::write(&stamp, "2000000").unwrap();
+        assert!(claim_refresh(&stamp, 1_000_000));
+    }
+
+    #[test]
+    fn claim_is_refused_while_another_process_holds_the_lock() {
+        let stamp = temp_dir("claim_locked").join("usage-refresh.stamp");
+        let holder = std::fs::File::create(&stamp).unwrap();
+        holder.lock().unwrap();
+        assert!(!claim_refresh(&stamp, 1_000_000));
+        drop(holder);
+        assert!(claim_refresh(&stamp, 1_000_000));
+    }
+
+    #[test]
+    fn refresh_command_runs_usage_in_safe_mode() {
+        let cmd = refresh_command(Path::new("/tmp/ccstatus-work"));
+        assert_eq!(cmd.get_program(), "claude");
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(args, ["-p", "/usage", "--safe-mode", "--no-session-persistence", "--model", "haiku"]);
+        assert_eq!(cmd.get_current_dir(), Some(Path::new("/tmp/ccstatus-work")));
+    }
+
+    #[test]
+    fn config_path_prefers_config_dir() {
+        assert_eq!(config_path(Some("/cfg"), Some("/home/u")), Some(PathBuf::from("/cfg/.claude.json")));
+        assert_eq!(config_path(Some(""), Some("/home/u")), Some(PathBuf::from("/home/u/.claude.json")));
+        assert_eq!(config_path(None, Some("/home/u")), Some(PathBuf::from("/home/u/.claude.json")));
+        assert_eq!(config_path(None, None), None);
+        assert_eq!(config_path(None, Some("")), None);
+    }
+
+    #[test]
+    fn cache_dir_is_under_home() {
+        assert_eq!(cache_dir(Some("/home/u")), Some(PathBuf::from("/home/u/.cache/ccstatus")));
+        assert_eq!(cache_dir(None), None);
+        assert_eq!(cache_dir(Some("")), None);
     }
 }
