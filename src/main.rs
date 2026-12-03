@@ -5,6 +5,8 @@ use std::process::Command;
 use chrono::Local;
 use serde::Deserialize;
 
+mod scoped_usage;
+
 #[derive(Deserialize)]
 struct StatusJSON {
     session_id: Option<String>,
