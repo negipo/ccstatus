@@ -142,7 +142,8 @@ fn format_rate_percentage(pct: f64, resets_at: Option<f64>) -> (String, String) 
         pct_text
     };
     let reset_suffix = if pct > 50.0 {
-        resets_at.and_then(format_remaining_time)
+        resets_at
+            .and_then(format_remaining_time)
             .map(|t| format!("\x1b[90m(~{})\x1b[0m", t))
             .unwrap_or_default()
     } else {
@@ -158,11 +159,15 @@ fn rate_limit_info(data: &StatusJSON) -> (Option<RateDisplay>, Option<RateDispla
         Some(r) => r,
         None => return (None, None),
     };
-    let five = rl.five_hour.as_ref()
+    let five = rl
+        .five_hour
+        .as_ref()
         .and_then(|w| w.used_percentage.map(|p| (p, w.resets_at)))
         .filter(|(p, _)| p.is_finite() && *p >= 0.0)
         .map(|(p, r)| format_rate_percentage(p.min(100.0), r));
-    let seven = rl.seven_day.as_ref()
+    let seven = rl
+        .seven_day
+        .as_ref()
         .and_then(|w| w.used_percentage.map(|p| (p, w.resets_at)))
         .filter(|(p, _)| p.is_finite() && *p >= 0.0)
         .map(|(p, r)| format_rate_percentage(p.min(100.0), r));
@@ -170,10 +175,8 @@ fn rate_limit_info(data: &StatusJSON) -> (Option<RateDisplay>, Option<RateDispla
 }
 
 fn scoped_part(limit: &scoped_usage::ScopedLimit) -> String {
-    let (pct, reset) = format_rate_percentage(
-        limit.percent.min(100.0),
-        limit.resets_at.map(|s| s as f64),
-    );
+    let (pct, reset) =
+        format_rate_percentage(limit.percent.min(100.0), limit.resets_at.map(|s| s as f64));
     format!("{}{}:{}", limit.label, reset, pct)
 }
 
@@ -209,7 +212,11 @@ fn context_tokens(data: &StatusJSON) -> Option<f64> {
 
     match cw.current_usage.as_ref()? {
         CurrentUsage::Number(n) => {
-            if n.is_finite() && *n >= 0.0 { Some(*n) } else { None }
+            if n.is_finite() && *n >= 0.0 {
+                Some(*n)
+            } else {
+                None
+            }
         }
         CurrentUsage::Detailed(d) => {
             let input = d.input_tokens.unwrap_or(0.0);
@@ -304,7 +311,11 @@ fn git_status(cwd: Option<&str>) -> String {
             untracked = true;
             continue;
         }
-        if index == b'U' || worktree == b'U' || (index == b'A' && worktree == b'A') || (index == b'D' && worktree == b'D') {
+        if index == b'U'
+            || worktree == b'U'
+            || (index == b'A' && worktree == b'A')
+            || (index == b'D' && worktree == b'D')
+        {
             conflicted = true;
             continue;
         }
@@ -329,13 +340,27 @@ fn git_status(cwd: Option<&str>) -> String {
     let stashed = run_git("stash list", cwd).is_some();
 
     let mut flags = String::new();
-    if conflicted { flags.push_str(&color("31", "=")); }
-    if modified { flags.push_str(&color("33", "M")); }
-    if staged { flags.push_str(&color("32", "S")); }
-    if renamed { flags.push_str(&color("33", "R")); }
-    if untracked { flags.push_str(&color("31", "?")); }
-    if deleted { flags.push_str(&color("33", "D")); }
-    if stashed { flags.push_str(&color("33", "$")); }
+    if conflicted {
+        flags.push_str(&color("31", "="));
+    }
+    if modified {
+        flags.push_str(&color("33", "M"));
+    }
+    if staged {
+        flags.push_str(&color("32", "S"));
+    }
+    if renamed {
+        flags.push_str(&color("33", "R"));
+    }
+    if untracked {
+        flags.push_str(&color("31", "?"));
+    }
+    if deleted {
+        flags.push_str(&color("33", "D"));
+    }
+    if stashed {
+        flags.push_str(&color("33", "$"));
+    }
 
     let ahead_behind = git_ahead_behind(cwd);
     if !ahead_behind.is_empty() {
@@ -346,8 +371,8 @@ fn git_status(cwd: Option<&str>) -> String {
 }
 
 fn git_ahead_behind(cwd: Option<&str>) -> String {
-    let output = run_git("rev-list --left-right --count @{upstream}...HEAD", cwd)
-        .unwrap_or_default();
+    let output =
+        run_git("rev-list --left-right --count @{upstream}...HEAD", cwd).unwrap_or_default();
     let parts: Vec<&str> = output.split_whitespace().collect();
     if parts.len() != 2 {
         return String::new();
@@ -495,12 +520,19 @@ mod tests {
     use crate::scoped_usage::ScopedLimit;
 
     fn limit(percent: f64, resets_at: Option<i64>) -> ScopedLimit {
-        ScopedLimit { label: "fable".into(), percent, resets_at }
+        ScopedLimit {
+            label: "fable".into(),
+            percent,
+            resets_at,
+        }
     }
 
     #[test]
     fn remaining_duration_shows_only_days_when_at_least_one_day() {
-        assert_eq!(format_remaining_duration(3 * 86_400 + 22 * 3_600 + 28 * 60), "3d");
+        assert_eq!(
+            format_remaining_duration(3 * 86_400 + 22 * 3_600 + 28 * 60),
+            "3d"
+        );
     }
 
     #[test]
@@ -533,7 +565,10 @@ mod tests {
 
     #[test]
     fn scoped_part_caps_percent_at_one_hundred() {
-        assert_eq!(scoped_part(&limit(130.0, None)), "fable:\x1b[31m100%\x1b[0m");
+        assert_eq!(
+            scoped_part(&limit(130.0, None)),
+            "fable:\x1b[31m100%\x1b[0m"
+        );
     }
 
     fn status(json: &str) -> StatusJSON {
@@ -542,44 +577,76 @@ mod tests {
 
     #[test]
     fn settings_path_prefers_config_dir() {
-        assert_eq!(settings_path(Some("/c"), Some("/h")), Some(PathBuf::from("/c/settings.json")));
-        assert_eq!(settings_path(Some(""), Some("/h")), Some(PathBuf::from("/h/.claude/settings.json")));
+        assert_eq!(
+            settings_path(Some("/c"), Some("/h")),
+            Some(PathBuf::from("/c/settings.json"))
+        );
+        assert_eq!(
+            settings_path(Some(""), Some("/h")),
+            Some(PathBuf::from("/h/.claude/settings.json"))
+        );
         assert_eq!(settings_path(None, None), None);
     }
 
     #[test]
     fn auto_compact_window_is_read_only_when_positive_number() {
-        assert_eq!(parse_auto_compact_window(r#"{"autoCompactWindow": 400000}"#), Some(400000.0));
-        assert_eq!(parse_auto_compact_window(r#"{"autoCompactWindow": 0}"#), None);
-        assert_eq!(parse_auto_compact_window(r#"{"autoCompactWindow": "400000"}"#), None);
+        assert_eq!(
+            parse_auto_compact_window(r#"{"autoCompactWindow": 400000}"#),
+            Some(400000.0)
+        );
+        assert_eq!(
+            parse_auto_compact_window(r#"{"autoCompactWindow": 0}"#),
+            None
+        );
+        assert_eq!(
+            parse_auto_compact_window(r#"{"autoCompactWindow": "400000"}"#),
+            None
+        );
         assert_eq!(parse_auto_compact_window(r#"{}"#), None);
         assert_eq!(parse_auto_compact_window("not json"), None);
     }
 
     #[test]
     fn context_tokens_uses_percentage_of_window_size() {
-        let by_percentage = status(r#"{"context_window": {"used_percentage": 23, "context_window_size": 1000000}}"#);
+        let by_percentage = status(
+            r#"{"context_window": {"used_percentage": 23, "context_window_size": 1000000}}"#,
+        );
         assert_eq!(context_tokens(&by_percentage), Some(230_000.0));
     }
 
     #[test]
     fn context_tokens_multiplies_before_dividing() {
-        let data = status(r#"{"context_window": {"used_percentage": 57, "context_window_size": 200000}}"#);
+        let data =
+            status(r#"{"context_window": {"used_percentage": 57, "context_window_size": 200000}}"#);
         assert_eq!(context_tokens(&data), Some(114_000.0));
     }
 
     #[test]
     fn effective_compact_window_uses_smaller_of_setting_and_window_size() {
-        assert_eq!(effective_compact_window(Some(400_000.0), Some(200_000.0)), Some(200_000.0));
-        assert_eq!(effective_compact_window(Some(400_000.0), Some(1_000_000.0)), Some(400_000.0));
-        assert_eq!(effective_compact_window(None, Some(1_000_000.0)), Some(1_000_000.0));
-        assert_eq!(effective_compact_window(Some(400_000.0), None), Some(400_000.0));
+        assert_eq!(
+            effective_compact_window(Some(400_000.0), Some(200_000.0)),
+            Some(200_000.0)
+        );
+        assert_eq!(
+            effective_compact_window(Some(400_000.0), Some(1_000_000.0)),
+            Some(400_000.0)
+        );
+        assert_eq!(
+            effective_compact_window(None, Some(1_000_000.0)),
+            Some(1_000_000.0)
+        );
+        assert_eq!(
+            effective_compact_window(Some(400_000.0), None),
+            Some(400_000.0)
+        );
         assert_eq!(effective_compact_window(None, None), None);
     }
 
     #[test]
     fn context_tokens_caps_percentage_at_window_size() {
-        let over = status(r#"{"context_window": {"used_percentage": 130, "context_window_size": 1000000}}"#);
+        let over = status(
+            r#"{"context_window": {"used_percentage": 130, "context_window_size": 1000000}}"#,
+        );
         assert_eq!(context_tokens(&over), Some(1_000_000.0));
     }
 
@@ -604,6 +671,9 @@ mod tests {
 
     #[test]
     fn context_part_shows_thousands_above_half() {
-        assert_eq!(context_part(230_999.0, 400_000.0), Some("ctx:230k".to_string()));
+        assert_eq!(
+            context_part(230_999.0, 400_000.0),
+            Some("ctx:230k".to_string())
+        );
     }
 }

@@ -90,7 +90,11 @@ fn to_limit(raw: RawLimit) -> Option<ScopedLimit> {
         .resets_at
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
         .map(|dt| dt.timestamp());
-    Some(ScopedLimit { label, percent, resets_at })
+    Some(ScopedLimit {
+        label,
+        percent,
+        resets_at,
+    })
 }
 
 pub fn parse_snapshot(config_json: &str) -> Option<Snapshot> {
@@ -109,7 +113,10 @@ pub fn parse_snapshot(config_json: &str) -> Option<Snapshot> {
         .filter_map(|v| serde_json::from_value::<RawLimit>(v).ok())
         .filter_map(to_limit)
         .collect();
-    Some(Snapshot { fetched_at_ms, limits })
+    Some(Snapshot {
+        fetched_at_ms,
+        limits,
+    })
 }
 
 pub fn trusted_limits(snapshot: &Snapshot, now_ms: i64) -> Vec<ScopedLimit> {
@@ -133,10 +140,18 @@ pub fn needs_refresh(snapshot: Option<&Snapshot>, now_ms: i64) -> bool {
     if !(0..=MAX_SNAPSHOT_AGE_MS).contains(&age_ms) {
         return true;
     }
-    if snapshot.limits.iter().any(|l| l.resets_at.is_some_and(|r| r * 1000 <= now_ms)) {
+    if snapshot
+        .limits
+        .iter()
+        .any(|l| l.resets_at.is_some_and(|r| r * 1000 <= now_ms))
+    {
         return true;
     }
-    let max_percent = snapshot.limits.iter().map(|l| l.percent).fold(0.0, f64::max);
+    let max_percent = snapshot
+        .limits
+        .iter()
+        .map(|l| l.percent)
+        .fold(0.0, f64::max);
     let interval_ms = if max_percent > VERY_NEAR_LIMIT_PERCENT {
         VERY_NEAR_INTERVAL_MS
     } else if max_percent > NEAR_LIMIT_PERCENT {
@@ -155,7 +170,12 @@ fn try_claim(stamp_path: &Path, now_ms: i64) -> std::io::Result<bool> {
     if let Some(parent) = stamp_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(stamp_path)?;
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(stamp_path)?;
     if file.try_lock().is_err() {
         return Ok(false);
     }
@@ -175,7 +195,14 @@ fn try_claim(stamp_path: &Path, now_ms: i64) -> std::io::Result<bool> {
 pub fn refresh_command(work_dir: &Path) -> Command {
     let mut command = Command::new("claude");
     command
-        .args(["-p", "/usage", "--safe-mode", "--no-session-persistence", "--model", "haiku"])
+        .args([
+            "-p",
+            "/usage",
+            "--safe-mode",
+            "--no-session-persistence",
+            "--model",
+            "haiku",
+        ])
         .current_dir(work_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -185,7 +212,9 @@ pub fn refresh_command(work_dir: &Path) -> Command {
 }
 
 pub fn config_path(config_dir: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
-    let base = config_dir.filter(|d| !d.is_empty()).or(home.filter(|h| !h.is_empty()))?;
+    let base = config_dir
+        .filter(|d| !d.is_empty())
+        .or(home.filter(|h| !h.is_empty()))?;
     Some(Path::new(base).join(".claude.json"))
 }
 
@@ -206,7 +235,9 @@ pub fn current(now_ms: i64) -> Vec<ScopedLimit> {
     {
         let _ = refresh_command(&dir).spawn();
     }
-    snapshot.map(|s| trusted_limits(&s, now_ms)).unwrap_or_default()
+    snapshot
+        .map(|s| trusted_limits(&s, now_ms))
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -235,7 +266,14 @@ mod tests {
     fn parse_picks_only_model_scoped_rows() {
         let s = parse_snapshot(&sample_config()).unwrap();
         assert_eq!(s.fetched_at_ms, 1796274117946);
-        assert_eq!(s.limits, vec![ScopedLimit { label: "fable".into(), percent: 88.0, resets_at: Some(1796619599) }]);
+        assert_eq!(
+            s.limits,
+            vec![ScopedLimit {
+                label: "fable".into(),
+                percent: 88.0,
+                resets_at: Some(1796619599)
+            }]
+        );
     }
 
     #[test]
@@ -250,25 +288,40 @@ mod tests {
 
     #[test]
     fn parse_rejects_other_account() {
-        let json = sample_config().replace("\"oauthAccount\": { \"accountUuid\": \"acc-1\" }", "\"oauthAccount\": { \"accountUuid\": \"acc-2\" }");
+        let json = sample_config().replace(
+            "\"oauthAccount\": { \"accountUuid\": \"acc-1\" }",
+            "\"oauthAccount\": { \"accountUuid\": \"acc-2\" }",
+        );
         assert_eq!(parse_snapshot(&json), None);
     }
 
     #[test]
     fn parse_accepts_missing_limits() {
         let json = r#"{"cachedUsageUtilization":{"fetchedAtMs":10,"utilization":{}}}"#;
-        assert_eq!(parse_snapshot(json), Some(Snapshot { fetched_at_ms: 10, limits: vec![] }));
+        assert_eq!(
+            parse_snapshot(json),
+            Some(Snapshot {
+                fetched_at_ms: 10,
+                limits: vec![]
+            })
+        );
     }
 
     #[test]
     fn parse_strips_whitespace_and_control_characters_from_label() {
-        let json = sample_config().replace("\"display_name\": \"Fable\"", "\"display_name\": \"Fa \\u001b[31mble 5\"");
+        let json = sample_config().replace(
+            "\"display_name\": \"Fable\"",
+            "\"display_name\": \"Fa \\u001b[31mble 5\"",
+        );
         assert_eq!(parse_snapshot(&json).unwrap().limits[0].label, "fa[31mble5");
     }
 
     #[test]
     fn parse_keeps_row_without_reset_time() {
-        let json = sample_config().replace("\"resets_at\": \"2026-12-07T04:59:59.583562+00:00\"", "\"resets_at\": null");
+        let json = sample_config().replace(
+            "\"resets_at\": \"2026-12-07T04:59:59.583562+00:00\"",
+            "\"resets_at\": null",
+        );
         assert_eq!(parse_snapshot(&json).unwrap().limits[0].resets_at, None);
     }
 
@@ -289,12 +342,26 @@ mod tests {
         ]}}}"#;
         assert_eq!(
             parse_snapshot(json),
-            Some(Snapshot { fetched_at_ms: 10, limits: vec![ScopedLimit { label: "fable".into(), percent: 88.0, resets_at: None }] })
+            Some(Snapshot {
+                fetched_at_ms: 10,
+                limits: vec![ScopedLimit {
+                    label: "fable".into(),
+                    percent: 88.0,
+                    resets_at: None
+                }]
+            })
         );
     }
 
     fn snapshot(fetched_at_ms: i64, resets_at: Option<i64>) -> Snapshot {
-        Snapshot { fetched_at_ms, limits: vec![ScopedLimit { label: "fable".into(), percent: 88.0, resets_at }] }
+        Snapshot {
+            fetched_at_ms,
+            limits: vec![ScopedLimit {
+                label: "fable".into(),
+                percent: 88.0,
+                resets_at,
+            }],
+        }
     }
 
     #[test]
@@ -336,7 +403,14 @@ mod tests {
     }
 
     fn snapshot_with_percent(fetched_at_ms: i64, percent: f64) -> Snapshot {
-        Snapshot { fetched_at_ms, limits: vec![ScopedLimit { label: "fable".into(), percent, resets_at: Some(9_000_000) }] }
+        Snapshot {
+            fetched_at_ms,
+            limits: vec![ScopedLimit {
+                label: "fable".into(),
+                percent,
+                resets_at: Some(9_000_000),
+            }],
+        }
     }
 
     #[test]
@@ -370,7 +444,10 @@ mod tests {
 
     #[test]
     fn refresh_every_thirty_minutes_without_scoped_rows() {
-        let s = Snapshot { fetched_at_ms: 1_000_000, limits: vec![] };
+        let s = Snapshot {
+            fetched_at_ms: 1_000_000,
+            limits: vec![],
+        };
         assert!(!needs_refresh(Some(&s), 1_000_000 + 1_800_000));
         assert!(needs_refresh(Some(&s), 1_000_000 + 1_800_001));
     }
@@ -383,14 +460,23 @@ mod tests {
 
     #[test]
     fn refresh_needed_once_reset_time_has_passed() {
-        let s = Snapshot { fetched_at_ms: 1_000_000, limits: vec![ScopedLimit { label: "fable".into(), percent: 10.0, resets_at: Some(1_001) }] };
+        let s = Snapshot {
+            fetched_at_ms: 1_000_000,
+            limits: vec![ScopedLimit {
+                label: "fable".into(),
+                percent: 10.0,
+                resets_at: Some(1_001),
+            }],
+        };
         assert!(!needs_refresh(Some(&s), 1_000_999));
         assert!(needs_refresh(Some(&s), 1_001_000));
     }
 
     #[test]
     fn claim_is_granted_once_per_two_minutes() {
-        let stamp = temp_dir("claim_throttle").join("nested").join("usage-refresh.stamp");
+        let stamp = temp_dir("claim_throttle")
+            .join("nested")
+            .join("usage-refresh.stamp");
         assert!(claim_refresh(&stamp, 1_000_000));
         assert!(!claim_refresh(&stamp, 1_000_000));
         assert!(!claim_refresh(&stamp, 1_000_000 + 119_999));
@@ -408,7 +494,14 @@ mod tests {
 
     #[test]
     fn extreme_fetch_time_is_untrusted_and_needs_refresh() {
-        let s = Snapshot { fetched_at_ms: i64::MIN, limits: vec![ScopedLimit { label: "fable".into(), percent: 88.0, resets_at: None }] };
+        let s = Snapshot {
+            fetched_at_ms: i64::MIN,
+            limits: vec![ScopedLimit {
+                label: "fable".into(),
+                percent: 88.0,
+                resets_at: None,
+            }],
+        };
         assert!(trusted_limits(&s, 1_000_000).is_empty());
         assert!(needs_refresh(Some(&s), 1_000_000));
     }
@@ -435,22 +528,44 @@ mod tests {
         let cmd = refresh_command(Path::new("/tmp/ccstatus-work"));
         assert_eq!(cmd.get_program(), "claude");
         let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
-        assert_eq!(args, ["-p", "/usage", "--safe-mode", "--no-session-persistence", "--model", "haiku"]);
+        assert_eq!(
+            args,
+            [
+                "-p",
+                "/usage",
+                "--safe-mode",
+                "--no-session-persistence",
+                "--model",
+                "haiku"
+            ]
+        );
         assert_eq!(cmd.get_current_dir(), Some(Path::new("/tmp/ccstatus-work")));
     }
 
     #[test]
     fn config_path_prefers_config_dir() {
-        assert_eq!(config_path(Some("/cfg"), Some("/home/u")), Some(PathBuf::from("/cfg/.claude.json")));
-        assert_eq!(config_path(Some(""), Some("/home/u")), Some(PathBuf::from("/home/u/.claude.json")));
-        assert_eq!(config_path(None, Some("/home/u")), Some(PathBuf::from("/home/u/.claude.json")));
+        assert_eq!(
+            config_path(Some("/cfg"), Some("/home/u")),
+            Some(PathBuf::from("/cfg/.claude.json"))
+        );
+        assert_eq!(
+            config_path(Some(""), Some("/home/u")),
+            Some(PathBuf::from("/home/u/.claude.json"))
+        );
+        assert_eq!(
+            config_path(None, Some("/home/u")),
+            Some(PathBuf::from("/home/u/.claude.json"))
+        );
         assert_eq!(config_path(None, None), None);
         assert_eq!(config_path(None, Some("")), None);
     }
 
     #[test]
     fn cache_dir_is_under_home() {
-        assert_eq!(cache_dir(Some("/home/u")), Some(PathBuf::from("/home/u/.cache/ccstatus")));
+        assert_eq!(
+            cache_dir(Some("/home/u")),
+            Some(PathBuf::from("/home/u/.cache/ccstatus"))
+        );
         assert_eq!(cache_dir(None), None);
         assert_eq!(cache_dir(Some("")), None);
     }
