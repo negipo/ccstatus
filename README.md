@@ -3,7 +3,7 @@
 A status line formatter for Claude Code. Reads StatusJSON from stdin and outputs a fixed-layout status line.
 
 ```
-3f9a8c2e-... | Fable5.1(high) ctx:49% 5h(~1h):58% 7d(~2d):68% fable(~2d):88% | ~/src/github.com/negipo/ccstatus main:MS? | prod/ap-northeast-1
+3f9a8c2e-... | Fable5.1(high) ctx:230k 5h(~1h):58% 7d(~2d):68% fable(~2d):88% | ~/src/github.com/negipo/ccstatus main:MS? | prod/ap-northeast-1
 |              |              |       |           |           |                |                                |    |     |
 |              |              |       |           |           |                |                                |    |     AWS Profile/Region
 |              |              |       |           |           |                |                                |    status
@@ -12,12 +12,16 @@ A status line formatter for Claude Code. Reads StatusJSON from stdin and outputs
 |              |              |       |           |           model-scoped weekly rate limit usage (e.g. Fable) with remaining time until reset
 |              |              |       |           7-day rate limit usage with remaining time until reset
 |              |              |       5-hour rate limit usage with remaining time until reset
-|              |              context window usage
+|              |              context window tokens, only when above half of the auto-compact window
 |              model name with reasoning effort level (effort is omitted when the model does not support it)
 session id
 ```
 
 The remaining time until reset is only displayed when usage exceeds 50%, shown in its largest non-zero unit only, rounded down, like `2d`, `1h` or `23m`.
+
+## Context window tokens
+
+The `ctx:` item is displayed only when the used tokens exceed half of the auto-compact window, as thousands of tokens (e.g. `ctx:230k`). The window is read from `autoCompactWindow` in `~/.claude/settings.json` (directly under `CLAUDE_CONFIG_DIR` when it is set); when it is not set, the context window size of the model is used.
 
 ## Model-scoped weekly limit
 

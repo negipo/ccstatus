@@ -1,5 +1,6 @@
 use std::env;
 use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use chrono::Local;
@@ -112,15 +113,6 @@ fn run_git(args: &str, cwd: Option<&str>) -> Option<String> {
     if s.is_empty() { None } else { Some(s) }
 }
 
-fn format_context_percentage(pct: f64) -> String {
-    let text = format!("{:.0}%", pct);
-    if pct > 75.0 {
-        format!("\x1b[31m{}\x1b[0m", text)
-    } else {
-        text
-    }
-}
-
 fn format_remaining_time(epoch: f64) -> Option<String> {
     if !epoch.is_finite() {
         return None;
@@ -185,32 +177,70 @@ fn scoped_part(limit: &scoped_usage::ScopedLimit) -> String {
     format!("{}{}:{}", limit.label, reset, pct)
 }
 
-fn context_percentage(data: &StatusJSON) -> Option<String> {
+fn settings_path(config_dir: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
+    match config_dir.filter(|d| !d.is_empty()) {
+        Some(dir) => Some(Path::new(dir).join("settings.json")),
+        None => {
+            let home = home.filter(|h| !h.is_empty())?;
+            Some(Path::new(home).join(".claude").join("settings.json"))
+        }
+    }
+}
+
+fn parse_auto_compact_window(json: &str) -> Option<f64> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    value
+        .get("autoCompactWindow")?
+        .as_f64()
+        .filter(|v| v.is_finite() && *v > 0.0)
+}
+
+fn context_tokens(data: &StatusJSON) -> Option<f64> {
     let cw = data.context_window.as_ref()?;
+    let window_size = cw.context_window_size.filter(|v| v.is_finite() && *v > 0.0);
 
     if let Some(pct) = cw.used_percentage
         && pct.is_finite()
         && pct >= 0.0
+        && let Some(size) = window_size
     {
-        return Some(format_context_percentage(pct.min(100.0)));
+        return Some(pct.min(100.0) / 100.0 * size);
     }
 
-    let window_size = cw.context_window_size.filter(|v| v.is_finite() && *v > 0.0)?;
-    let used = match cw.current_usage.as_ref()? {
+    match cw.current_usage.as_ref()? {
         CurrentUsage::Number(n) => {
-            if n.is_finite() && *n >= 0.0 { *n } else { return None }
+            if n.is_finite() && *n >= 0.0 { Some(*n) } else { None }
         }
         CurrentUsage::Detailed(d) => {
             let input = d.input_tokens.unwrap_or(0.0);
             let output = d.output_tokens.unwrap_or(0.0);
             let cache_create = d.cache_creation_input_tokens.unwrap_or(0.0);
             let cache_read = d.cache_read_input_tokens.unwrap_or(0.0);
-            input + output + cache_create + cache_read
+            Some(input + output + cache_create + cache_read)
         }
-    };
+    }
+}
 
-    let pct = (used / window_size * 100.0).min(100.0);
-    Some(format_context_percentage(pct))
+fn context_part(used: f64, compact_window: f64) -> Option<String> {
+    if used > compact_window / 2.0 {
+        Some(format!("ctx:{}k", (used / 1000.0).floor() as i64))
+    } else {
+        None
+    }
+}
+
+fn compact_window(data: &StatusJSON) -> Option<f64> {
+    let config_dir = env::var("CLAUDE_CONFIG_DIR").ok();
+    let home = env::var("HOME").ok();
+    settings_path(config_dir.as_deref(), home.as_deref())
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|json| parse_auto_compact_window(&json))
+        .or_else(|| {
+            data.context_window
+                .as_ref()?
+                .context_window_size
+                .filter(|v| v.is_finite() && *v > 0.0)
+        })
 }
 
 fn is_inside_git_work_tree(cwd: Option<&str>) -> bool {
@@ -367,7 +397,9 @@ fn main() {
 
     let cwd = resolve_cwd(&data);
 
-    let ctx_pct = context_percentage(&data).unwrap_or_default();
+    let ctx_part = compact_window(&data)
+        .zip(context_tokens(&data))
+        .and_then(|(window, used)| context_part(used, window));
     let (five_h, seven_d) = rate_limit_info(&data);
     let scoped_limits = if data.rate_limits.is_some() {
         scoped_usage::current(Local::now().timestamp_millis())
@@ -401,8 +433,8 @@ fn main() {
                 usage_parts.push(compact);
             }
         }
-        if !ctx_pct.is_empty() {
-            usage_parts.push(format!("ctx:{}", ctx_pct));
+        if let Some(part) = ctx_part {
+            usage_parts.push(part);
         }
         if let Some((pct, reset)) = five_h.as_ref() {
             usage_parts.push(format!("5h{}:{}", reset, pct));
@@ -495,5 +527,61 @@ mod tests {
     #[test]
     fn scoped_part_caps_percent_at_one_hundred() {
         assert_eq!(scoped_part(&limit(130.0, None)), "fable:\x1b[31m100%\x1b[0m");
+    }
+
+    fn status(json: &str) -> StatusJSON {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn settings_path_prefers_config_dir() {
+        assert_eq!(settings_path(Some("/c"), Some("/h")), Some(PathBuf::from("/c/settings.json")));
+        assert_eq!(settings_path(Some(""), Some("/h")), Some(PathBuf::from("/h/.claude/settings.json")));
+        assert_eq!(settings_path(None, None), None);
+    }
+
+    #[test]
+    fn auto_compact_window_is_read_only_when_positive_number() {
+        assert_eq!(parse_auto_compact_window(r#"{"autoCompactWindow": 400000}"#), Some(400000.0));
+        assert_eq!(parse_auto_compact_window(r#"{"autoCompactWindow": 0}"#), None);
+        assert_eq!(parse_auto_compact_window(r#"{"autoCompactWindow": "400000"}"#), None);
+        assert_eq!(parse_auto_compact_window(r#"{}"#), None);
+        assert_eq!(parse_auto_compact_window("not json"), None);
+    }
+
+    #[test]
+    fn context_tokens_uses_percentage_of_window_size() {
+        let by_percentage = status(r#"{"context_window": {"used_percentage": 23, "context_window_size": 1000000}}"#);
+        assert_eq!(context_tokens(&by_percentage), Some(230_000.0));
+    }
+
+    #[test]
+    fn context_tokens_caps_percentage_at_window_size() {
+        let over = status(r#"{"context_window": {"used_percentage": 130, "context_window_size": 1000000}}"#);
+        assert_eq!(context_tokens(&over), Some(1_000_000.0));
+    }
+
+    #[test]
+    fn context_tokens_sums_current_usage_without_percentage() {
+        let detailed = status(
+            r#"{"context_window": {"context_window_size": 1000000, "current_usage": {"input_tokens": 100000, "output_tokens": 5000, "cache_creation_input_tokens": 20000, "cache_read_input_tokens": 105000}}}"#,
+        );
+        assert_eq!(context_tokens(&detailed), Some(230_000.0));
+    }
+
+    #[test]
+    fn context_tokens_is_none_without_context_window() {
+        assert_eq!(context_tokens(&status("{}")), None);
+    }
+
+    #[test]
+    fn context_part_is_hidden_at_or_below_half() {
+        assert_eq!(context_part(200_000.0, 400_000.0), None);
+        assert_eq!(context_part(100_000.0, 400_000.0), None);
+    }
+
+    #[test]
+    fn context_part_shows_thousands_above_half() {
+        assert_eq!(context_part(230_999.0, 400_000.0), Some("ctx:230k".to_string()));
     }
 }
