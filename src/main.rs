@@ -204,7 +204,7 @@ fn context_tokens(data: &StatusJSON) -> Option<f64> {
         && pct >= 0.0
         && let Some(size) = window_size
     {
-        return Some(pct.min(100.0) / 100.0 * size);
+        return Some(pct.min(100.0) * size / 100.0);
     }
 
     match cw.current_usage.as_ref()? {
@@ -229,18 +229,25 @@ fn context_part(used: f64, compact_window: f64) -> Option<String> {
     }
 }
 
+fn effective_compact_window(setting: Option<f64>, window_size: Option<f64>) -> Option<f64> {
+    match (setting, window_size) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
 fn compact_window(data: &StatusJSON) -> Option<f64> {
     let config_dir = env::var("CLAUDE_CONFIG_DIR").ok();
     let home = env::var("HOME").ok();
-    settings_path(config_dir.as_deref(), home.as_deref())
+    let setting = settings_path(config_dir.as_deref(), home.as_deref())
         .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|json| parse_auto_compact_window(&json))
-        .or_else(|| {
-            data.context_window
-                .as_ref()?
-                .context_window_size
-                .filter(|v| v.is_finite() && *v > 0.0)
-        })
+        .and_then(|json| parse_auto_compact_window(&json));
+    let window_size = data
+        .context_window
+        .as_ref()
+        .and_then(|cw| cw.context_window_size)
+        .filter(|v| v.is_finite() && *v > 0.0);
+    effective_compact_window(setting, window_size)
 }
 
 fn is_inside_git_work_tree(cwd: Option<&str>) -> bool {
@@ -553,6 +560,21 @@ mod tests {
     fn context_tokens_uses_percentage_of_window_size() {
         let by_percentage = status(r#"{"context_window": {"used_percentage": 23, "context_window_size": 1000000}}"#);
         assert_eq!(context_tokens(&by_percentage), Some(230_000.0));
+    }
+
+    #[test]
+    fn context_tokens_multiplies_before_dividing() {
+        let data = status(r#"{"context_window": {"used_percentage": 57, "context_window_size": 200000}}"#);
+        assert_eq!(context_tokens(&data), Some(114_000.0));
+    }
+
+    #[test]
+    fn effective_compact_window_uses_smaller_of_setting_and_window_size() {
+        assert_eq!(effective_compact_window(Some(400_000.0), Some(200_000.0)), Some(200_000.0));
+        assert_eq!(effective_compact_window(Some(400_000.0), Some(1_000_000.0)), Some(400_000.0));
+        assert_eq!(effective_compact_window(None, Some(1_000_000.0)), Some(1_000_000.0));
+        assert_eq!(effective_compact_window(Some(400_000.0), None), Some(400_000.0));
+        assert_eq!(effective_compact_window(None, None), None);
     }
 
     #[test]
