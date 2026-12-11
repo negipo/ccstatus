@@ -198,16 +198,14 @@ fn parse_auto_compact_window(json: &str) -> Option<f64> {
         .filter(|v| v.is_finite() && *v > 0.0)
 }
 
-fn context_tokens(data: &StatusJSON) -> Option<f64> {
+fn context_tokens(data: &StatusJSON, compact_window: f64) -> Option<f64> {
     let cw = data.context_window.as_ref()?;
-    let window_size = cw.context_window_size.filter(|v| v.is_finite() && *v > 0.0);
 
     if let Some(pct) = cw.used_percentage
         && pct.is_finite()
         && pct >= 0.0
-        && let Some(size) = window_size
     {
-        return Some(pct.min(100.0) * size / 100.0);
+        return Some(pct.min(100.0) * compact_window / 100.0);
     }
 
     match cw.current_usage.as_ref()? {
@@ -429,9 +427,9 @@ fn main() {
 
     let cwd = resolve_cwd(&data);
 
-    let ctx_part = compact_window(&data)
-        .zip(context_tokens(&data))
-        .and_then(|(window, used)| context_part(used, window));
+    let ctx_part = compact_window(&data).and_then(|window| {
+        context_tokens(&data, window).and_then(|used| context_part(used, window))
+    });
     let (five_h, seven_d) = rate_limit_info(&data);
     let scoped_limits = if data.rate_limits.is_some() {
         scoped_usage::current(Local::now().timestamp_millis())
@@ -607,18 +605,18 @@ mod tests {
     }
 
     #[test]
-    fn context_tokens_uses_percentage_of_window_size() {
-        let by_percentage = status(
-            r#"{"context_window": {"used_percentage": 23, "context_window_size": 1000000}}"#,
+    fn context_tokens_uses_percentage_of_compact_window() {
+        let data = status(
+            r#"{"context_window": {"used_percentage": 30, "context_window_size": 1000000}}"#,
         );
-        assert_eq!(context_tokens(&by_percentage), Some(230_000.0));
+        assert_eq!(context_tokens(&data, 400_000.0), Some(120_000.0));
     }
 
     #[test]
     fn context_tokens_multiplies_before_dividing() {
         let data =
             status(r#"{"context_window": {"used_percentage": 57, "context_window_size": 200000}}"#);
-        assert_eq!(context_tokens(&data), Some(114_000.0));
+        assert_eq!(context_tokens(&data, 200_000.0), Some(114_000.0));
     }
 
     #[test]
@@ -643,11 +641,11 @@ mod tests {
     }
 
     #[test]
-    fn context_tokens_caps_percentage_at_window_size() {
+    fn context_tokens_caps_percentage_at_compact_window() {
         let over = status(
             r#"{"context_window": {"used_percentage": 130, "context_window_size": 1000000}}"#,
         );
-        assert_eq!(context_tokens(&over), Some(1_000_000.0));
+        assert_eq!(context_tokens(&over, 400_000.0), Some(400_000.0));
     }
 
     #[test]
@@ -655,12 +653,12 @@ mod tests {
         let detailed = status(
             r#"{"context_window": {"context_window_size": 1000000, "current_usage": {"input_tokens": 100000, "output_tokens": 5000, "cache_creation_input_tokens": 20000, "cache_read_input_tokens": 105000}}}"#,
         );
-        assert_eq!(context_tokens(&detailed), Some(230_000.0));
+        assert_eq!(context_tokens(&detailed, 400_000.0), Some(230_000.0));
     }
 
     #[test]
     fn context_tokens_is_none_without_context_window() {
-        assert_eq!(context_tokens(&status("{}")), None);
+        assert_eq!(context_tokens(&status("{}"), 400_000.0), None);
     }
 
     #[test]

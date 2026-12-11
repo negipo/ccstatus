@@ -21,7 +21,7 @@ The remaining time until reset is only displayed when usage exceeds 50%, shown i
 
 ## Context window tokens
 
-The `ctx:` item is displayed only when the used tokens exceed half of the auto-compact window, as thousands of tokens (e.g. `ctx:230k`). The window is read from `autoCompactWindow` in `~/.claude/settings.json` (directly under `CLAUDE_CONFIG_DIR` when it is set); when it is not set or not a positive number, the context window size of the model is used. When both exist, the smaller one is used. Only the top-level `autoCompactWindow` is read; the `CLAUDE_CODE_AUTO_COMPACT_WINDOW` environment variable and per-model settings are not.
+The `ctx:` item is displayed only when the used tokens exceed half of the auto-compact window, as thousands of tokens (e.g. `ctx:230k`). The window is read from `autoCompactWindow` in `~/.claude/settings.json` (directly under `CLAUDE_CONFIG_DIR` when it is set); when it is not set or not a positive number, the context window size of the model is used. When both exist, the smaller one is used. The token count is `used_percentage` multiplied by this window; when `used_percentage` is missing, the tokens in `current_usage` are summed. Only the top-level `autoCompactWindow` is read; the `CLAUDE_CODE_AUTO_COMPACT_WINDOW` environment variable and per-model settings are not.
 
 ## Model-scoped weekly limit
 
